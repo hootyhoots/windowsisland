@@ -1,100 +1,231 @@
-"""The visual island itself.
+"""IslandView — paints the island and routes Activities to renderers.
 
-Responsibilities:
-  * Paint the pill-shaped translucent background with a soft inner stroke.
-  * Host a :class:`CardStack` and swap cards based on
-    :class:`~windowsisland.state.IslandStatus`.
-  * Expose user-action signals (approve / deny / dismiss / toggle).
-  * Compute the *content size* it would like to be at — the surrounding
-    :class:`IslandWindow` reads this and animates the host window.
+The view supports three visual layouts:
 
-This widget never repositions itself; placement is the window's job.
+* **single** — one rounded pill containing one renderer's compact widget
+  (or expanded widget if expanded).
+* **dual_compact** — two rounded pills with a transparent gap between
+  them. Left = primary compact, right = secondary orb.
+* **dual_focused** — main pill = focused activity's expanded widget;
+  small detached orb = the other activity, click to switch focus.
+
+The view paints its own backgrounds (fully transparent gap between
+left/right pills) and dispatches mouse clicks to the right slot.
 """
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QRect, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QWidget
+from typing import Optional
 
-from ..events import IslandEvent
-from ..state import IslandState, IslandStatus
-from .cards import ApprovalCard, CardStack, IdleCard, StatusCard
+from PyQt6.QtCore import (
+    QPropertyAnimation,
+    QRect,
+    QSize,
+    Qt,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PyQt6.QtWidgets import QGraphicsOpacityEffect, QWidget
+
+from ..activity import Activity, ActivityKind
+from ..activity_manager import IslandStatus
+from .activities import renderer_for
 from .theme import Theme
+
+
+# Visual gap between primary and secondary pills in dual layouts.
+DUAL_GAP = 8
 
 
 class IslandView(QWidget):
 
-    approved = pyqtSignal(str)
-    denied = pyqtSignal(str)
+    clicked_primary = pyqtSignal()
+    clicked_secondary = pyqtSignal()
     dismissed = pyqtSignal()
-    toggle_expand_requested = pyqtSignal()
 
-    def __init__(self, theme: Theme, parent: QWidget | None = None) -> None:
+    # Per-call signals from inline call cards.
+    call_answered = pyqtSignal(str)
+    call_declined = pyqtSignal(str)
+    call_muted = pyqtSignal(str, bool)
+    call_ended = pyqtSignal(str)
+
+    def __init__(self, theme: Theme, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._theme = theme
         self._status = IslandStatus()
+        self._primary_widget: QWidget | None = None
+        self._secondary_widget: QWidget | None = None
+        # Painted rects: tracked so paintEvent + hit-testing agree.
+        self._primary_rect = QRect()
+        self._secondary_rect = QRect()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self._stack = CardStack(theme, self)
+    # ------------------------------------------------------------------ sizing
+    def desired_size(self, status: IslandStatus, theme: Theme) -> QSize:
+        """Compute the *content* size we'd like for this status."""
+        # Idle
+        if status.primary is None and status.transient_alert is None:
+            return QSize(theme.idle_width, theme.idle_height)
 
-        self._idle_card = IdleCard(theme, self)
-        self._status_card = StatusCard(theme, self)
-        self._approval_card = ApprovalCard(theme, self)
-        self._approval_card.approved.connect(self.approved)
-        self._approval_card.denied.connect(self.denied)
+        # Transient alerts visually overlay the island. While one is active,
+        # we render only the alert (sized from its renderer) — live activities
+        # remain in the manager and pop back into view automatically when the
+        # alert expires.
+        if status.transient_alert is not None:
+            r = renderer_for(status.transient_alert, theme)
+            return r.compact_size
 
-        self._stack.show_card(self._idle_card, duration_ms=1)
+        primary = status.focused_activity or status.primary
+        secondary = status.secondary if status.primary is not None else None
+        # If focus is secondary, swap visually.
+        if status.focus == "secondary" and status.secondary is not None:
+            primary = status.secondary
+            secondary = status.primary
 
-    # ------------------------------------------------------------------ size
-    def desired_size(self, status: IslandStatus) -> QSize:
-        """Return the *content* size we'd like to be at for this status."""
-        t = self._theme
-        if status.primary in (IslandState.HIDDEN, IslandState.IDLE):
-            w, h = t.idle_width, t.idle_height
-        elif status.primary == IslandState.NEEDS_APPROVAL:
-            w, h = t.approval_width, t.approval_height
-        elif status.primary == IslandState.NOTIFICATION:
-            w, h = t.notification_width, t.notification_height
-        elif status.primary == IslandState.ACTIVE:
-            w, h = t.idle_width + 80, t.idle_height
-        else:  # RUNNING / SUCCESS / ERROR
-            w, h = t.notification_width, t.notification_height
+        prim_r = renderer_for(primary, theme)
 
+        if secondary is None:
+            base = prim_r.expanded_size if status.expanded else prim_r.compact_size
+            return base
+
+        sec_r = renderer_for(secondary, theme)
         if status.expanded:
-            w = max(w, t.expanded_width)
-            h = max(h, t.expanded_height)
+            # Focused expanded card + detached orb beside it.
+            w = prim_r.expanded_size.width() + DUAL_GAP + sec_r.orb_size.width()
+            h = max(prim_r.expanded_size.height(), sec_r.orb_size.height())
+            return QSize(w, h)
+        # Dual compact: compact pill + small orb
+        w = prim_r.compact_size.width() + DUAL_GAP + sec_r.orb_size.width()
+        h = max(prim_r.compact_size.height(), sec_r.orb_size.height())
         return QSize(w, h)
 
-    # ------------------------------------------------------------------ apply state
+    # ------------------------------------------------------------------ apply
     def apply_status(self, status: IslandStatus, *, swap_ms: int,
                      reduced_motion: bool) -> None:
-        prev = self._status
+        old = self._status
         self._status = status
-        event = status.current_event
 
-        # pick card
-        if status.primary == IslandState.NEEDS_APPROVAL:
-            card = self._approval_card
-        elif status.primary in (IslandState.HIDDEN, IslandState.IDLE):
-            card = self._idle_card
+        # Tear down old child widgets cleanly.
+        for w in (self._primary_widget, self._secondary_widget):
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._primary_widget = None
+        self._secondary_widget = None
+
+        # Transient alert shown alone, even if live activities exist.
+        if status.transient_alert is not None:
+            r = renderer_for(status.transient_alert, self._theme)
+            self._primary_widget = r.build_compact(self)
+            self._primary_widget.show()
         else:
-            card = self._status_card
+            primary, secondary = self._effective_slots(status)
+            if primary is not None:
+                r = renderer_for(primary, self._theme)
+                if status.expanded and status.primary is not None:
+                    self._primary_widget = r.build_expanded(self)
+                else:
+                    self._primary_widget = r.build_compact(self)
+                self._wire_call_signals(self._primary_widget)
+                self._primary_widget.show()
+            if secondary is not None:
+                r = renderer_for(secondary, self._theme)
+                self._secondary_widget = r.build_orb(self)
+                self._secondary_widget.show()
 
-        card.apply_event(event)
-        # Update the dot inside whichever card is now showing.
-        card.dot.apply_state(status.primary, reduced_motion=reduced_motion)
+        # Fade-in for the new content.
+        if not reduced_motion:
+            for w in (self._primary_widget, self._secondary_widget):
+                if w is None:
+                    continue
+                self._fade_in(w, duration_ms=swap_ms)
 
-        # Only animate a swap if the card is actually changing.
-        cur = getattr(self._stack, "_current", None)
-        if cur is not card:
-            self._stack.show_card(card, duration_ms=swap_ms)
+        self._relayout_children()
         self.update()
 
+    # ------------------------------------------------------------------ helpers
+    def _effective_slots(self, status: IslandStatus) -> tuple[Activity | None, Activity | None]:
+        """Visual slots after the focus swap is applied."""
+        primary, secondary = status.primary, status.secondary
+        if status.focus == "secondary" and secondary is not None:
+            primary, secondary = secondary, primary
+        return primary, secondary
+
+    def _wire_call_signals(self, widget: QWidget | None) -> None:
+        if widget is None:
+            return
+        if hasattr(widget, "answered"):
+            widget.answered.connect(self.call_answered)
+        if hasattr(widget, "declined"):
+            widget.declined.connect(self.call_declined)
+        if hasattr(widget, "muted"):
+            widget.muted.connect(self.call_muted)
+        if hasattr(widget, "ended"):
+            widget.ended.connect(self.call_ended)
+
+    def _fade_in(self, widget: QWidget, *, duration_ms: int) -> None:
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", widget)
+        anim.setDuration(max(1, duration_ms))
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _relayout_children(self) -> None:
+        rect = self.rect()
+        primary, secondary = self._effective_slots(self._status)
+        if (primary is None and self._status.transient_alert is not None
+                and self._primary_widget is not None):
+            self._primary_rect = rect
+            self._secondary_rect = QRect()
+            self._primary_widget.setGeometry(rect)
+            return
+
+        if primary is None:
+            # Idle — nothing to lay out beyond the painted pill.
+            self._primary_rect = rect
+            self._secondary_rect = QRect()
+            return
+
+        if secondary is None:
+            self._primary_rect = rect
+            self._secondary_rect = QRect()
+            if self._primary_widget is not None:
+                self._primary_widget.setGeometry(rect)
+            return
+
+        # Dual layout: split the width with a transparent gap.
+        prim_r = renderer_for(primary, self._theme)
+        sec_r = renderer_for(secondary, self._theme)
+        if self._status.expanded:
+            prim_w = prim_r.expanded_size.width()
+            prim_h = prim_r.expanded_size.height()
+        else:
+            prim_w = prim_r.compact_size.width()
+            prim_h = prim_r.compact_size.height()
+        sec_w = sec_r.orb_size.width()
+        sec_h = sec_r.orb_size.height()
+
+        prim_y = (rect.height() - prim_h) // 2
+        sec_y = (rect.height() - sec_h) // 2
+
+        self._primary_rect = QRect(rect.x(), rect.y() + prim_y, prim_w, prim_h)
+        self._secondary_rect = QRect(
+            self._primary_rect.right() + DUAL_GAP + 1, rect.y() + sec_y,
+            sec_w, sec_h,
+        )
+        if self._primary_widget is not None:
+            self._primary_widget.setGeometry(self._primary_rect)
+        if self._secondary_widget is not None:
+            self._secondary_widget.setGeometry(self._secondary_rect)
+
     def resizeEvent(self, event):  # noqa: N802
-        self._stack.setGeometry(self.rect())
+        self._relayout_children()
         super().resizeEvent(event)
 
     # ------------------------------------------------------------------ paint
@@ -102,53 +233,73 @@ class IslandView(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        rect = self.rect()
-        radius = min(rect.height() / 2, 22.0)
+        if not self._primary_rect.isEmpty():
+            self._paint_pill(painter, self._primary_rect, prominent=True)
+        if not self._secondary_rect.isEmpty():
+            self._paint_pill(painter, self._secondary_rect, prominent=False)
+
+    def _paint_pill(self, painter: QPainter, rect: QRect, *,
+                    prominent: bool) -> None:
+        radius = min(rect.height() / 2, 24.0)
         path = QPainterPath()
-        path.addRoundedRect(rect.adjusted(0, 0, 0, 0).toRectF(), radius, radius)
-
+        path.addRoundedRect(rect.toRectF(), radius, radius)
         bg = QColor(self._theme.background)
-        # Slightly more opaque when in needs-approval to draw the eye.
-        if self._status.primary == IslandState.NEEDS_APPROVAL:
-            bg = QColor(18, 14, 16, 245)
+        if not prominent:
+            bg = QColor(bg.red(), bg.green(), bg.blue(),
+                        max(180, bg.alpha() - 20))
         painter.fillPath(path, bg)
-
-        # Inner edge highlight — 1 px stroke just inside the rect.
+        # Inner highlight
         edge_path = QPainterPath()
-        edge_rect = rect.toRectF().adjusted(0.5, 0.5, -0.5, -0.5)
-        edge_path.addRoundedRect(edge_rect, radius - 0.5, radius - 0.5)
+        edge_path.addRoundedRect(rect.toRectF().adjusted(0.5, 0.5, -0.5, -0.5),
+                                 radius - 0.5, radius - 0.5)
         pen = QPen(self._theme.edge_highlight)
         pen.setWidthF(1.0)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(edge_path)
-
-        # Subtle accent ring when in NEEDS_APPROVAL — implies urgency
-        # without resorting to flashing.
-        if self._status.primary == IslandState.NEEDS_APPROVAL:
-            pal = self._theme.palette
-            ring = QPen(QColor(pal.waiting.red(), pal.waiting.green(),
-                               pal.waiting.blue(), 110))
+        # Urgency ring for incoming-call / error / battery-low
+        ring_color = self._urgency_ring_color(prominent)
+        if ring_color is not None:
+            ring = QPen(ring_color)
             ring.setWidthF(1.4)
             painter.setPen(ring)
             painter.drawPath(edge_path)
 
+    def _urgency_ring_color(self, prominent: bool) -> QColor | None:
+        if not prominent:
+            return None
+        # The activity that's currently in the prominent slot determines the ring.
+        primary, _ = self._effective_slots(self._status)
+        if self._status.transient_alert is not None and primary is None:
+            primary = self._status.transient_alert
+        if primary is None:
+            return None
+        if primary.kind == ActivityKind.CALL and primary.data.get("state") == "incoming":
+            c = self._theme.palette.success
+            return QColor(c.red(), c.green(), c.blue(), 130)
+        if primary.kind == ActivityKind.ERROR:
+            c = self._theme.palette.error
+            return QColor(c.red(), c.green(), c.blue(), 130)
+        if primary.kind == ActivityKind.BATTERY and primary.data.get("low"):
+            c = self._theme.palette.error
+            return QColor(c.red(), c.green(), c.blue(), 130)
+        return None
+
     # ------------------------------------------------------------------ input
     def mousePressEvent(self, event):  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.toggle_expand_requested.emit()
-        super().mousePressEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        pos = event.position().toPoint()
+        if not self._secondary_rect.isEmpty() and self._secondary_rect.contains(pos):
+            self.clicked_secondary.emit()
+        elif self._primary_rect.contains(pos):
+            self.clicked_primary.emit()
+        else:
+            super().mousePressEvent(event)
 
     def keyPressEvent(self, event):  # noqa: N802
-        key = event.key()
-        if key == Qt.Key.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape:
             self.dismissed.emit()
             return
-        if key == Qt.Key.Key_Return or key == Qt.Key.Key_Enter:
-            # If approval card is up, default = Approve.
-            if self._status.primary == IslandState.NEEDS_APPROVAL:
-                ev: IslandEvent | None = self._status.current_event
-                if ev is not None:
-                    self.approved.emit(ev.event_id)
-                    return
         super().keyPressEvent(event)

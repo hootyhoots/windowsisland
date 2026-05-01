@@ -1,22 +1,14 @@
-"""System tray icon and menu.
-
-Built on QSystemTrayIcon. Falls back to None if the platform doesn't
-support a tray (e.g. some bare desktop sessions).
-"""
+"""System tray icon, menu, and quick-timer launcher."""
 
 from __future__ import annotations
 
-from typing import Callable
-
-from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtGui import QAction, QIcon, QPixmap
-from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QIcon, QPainter, QPixmap
+from PyQt6.QtWidgets import QInputDialog, QMenu, QSystemTrayIcon
 
 
 def _make_icon() -> QIcon:
-    # 32×32 charcoal pill on transparent background — a tiny "logo".
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtGui import QColor, QPainter
+    from PyQt6.QtGui import QColor
     pm = QPixmap(32, 32)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
@@ -35,7 +27,7 @@ class TrayIcon(QObject):
     toggle_visible = pyqtSignal()
     open_settings = pyqtSignal()
     pause_notifications_toggled = pyqtSignal(bool)
-    mute_toggled = pyqtSignal(bool)
+    start_timer_requested = pyqtSignal(str, int)  # label, seconds
     quit_requested = pyqtSignal()
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -46,37 +38,39 @@ class TrayIcon(QObject):
             return
 
         self._tray = QSystemTrayIcon(_make_icon(), self)
-        self._tray.setToolTip("Windows Island — Claude Code companion")
+        self._tray.setToolTip("Windows Island")
 
         menu = QMenu()
-
-        self.act_toggle = QAction("Show / hide island", menu)
-        self.act_toggle.triggered.connect(self.toggle_visible)
-        menu.addAction(self.act_toggle)
-
-        self.act_settings = QAction("Settings…", menu)
-        self.act_settings.triggered.connect(self.open_settings)
-        menu.addAction(self.act_settings)
-
+        menu.addAction(self._action(menu, "Show / hide", self.toggle_visible))
+        menu.addAction(self._action(menu, "Settings…", self.open_settings))
+        menu.addSeparator()
+        menu.addAction(self._action(menu, "Start 5-minute timer",
+                                    lambda: self.start_timer_requested.emit("5 min", 5 * 60)))
+        menu.addAction(self._action(menu, "Start 25-minute timer",
+                                    lambda: self.start_timer_requested.emit("25 min", 25 * 60)))
+        menu.addAction(self._action(menu, "Custom timer…",
+                                    self._prompt_custom_timer))
         menu.addSeparator()
 
-        self.act_pause = QAction("Pause notifications", menu, checkable=True)
-        self.act_pause.toggled.connect(self.pause_notifications_toggled)
-        menu.addAction(self.act_pause)
-
-        self.act_mute = QAction("Mute sounds", menu, checkable=True)
-        self.act_mute.toggled.connect(self.mute_toggled)
-        menu.addAction(self.act_mute)
-
+        self._pause_action = QAction("Pause activities", menu, checkable=True)
+        self._pause_action.toggled.connect(self.pause_notifications_toggled)
+        menu.addAction(self._pause_action)
         menu.addSeparator()
 
-        self.act_quit = QAction("Quit", menu)
-        self.act_quit.triggered.connect(self.quit_requested)
-        menu.addAction(self.act_quit)
+        menu.addAction(self._action(menu, "Quit", self.quit_requested))
 
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(self._on_activated)
         self._tray.show()
+
+    @staticmethod
+    def _action(parent_menu: QMenu, text: str, callback) -> QAction:
+        a = QAction(text, parent_menu)
+        if isinstance(callback, pyqtSignal):
+            a.triggered.connect(callback)
+        else:
+            a.triggered.connect(lambda *_: callback())
+        return a
 
     @property
     def available(self) -> bool:
@@ -86,6 +80,9 @@ class TrayIcon(QObject):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.toggle_visible.emit()
 
-    def show_message(self, title: str, body: str) -> None:
-        if self._tray is not None:
-            self._tray.showMessage(title, body, _make_icon(), 3000)
+    def _prompt_custom_timer(self) -> None:
+        # Use Qt's built-in prompt — minimal but adequate.
+        secs, ok = QInputDialog.getInt(None, "Custom timer", "Seconds:",
+                                       60, 1, 60 * 60 * 6, 30)
+        if ok:
+            self.start_timer_requested.emit(f"{secs}s", int(secs))

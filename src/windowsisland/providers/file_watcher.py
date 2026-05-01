@@ -1,14 +1,17 @@
 """Append-only JSONL file watcher provider.
 
-Wire it up by pointing it at a file (default
-``~/.claude/island_events.jsonl``) and have a Claude Code hook append a
-JSON object per line. Each line is parsed into an :class:`IslandEvent`.
+Each line in the watched file is a JSON object describing an activity
+operation. Three shapes are accepted:
 
-A user-action callback writes resolutions to a sibling
-``island_actions.jsonl`` file so the hook can pick them up.
+  ``{"op": "upsert", "activity": {...}}``  — add/update an activity
+  ``{"op": "remove", "activity_id": "..."}`` — remove an activity
+  ``{...}`` (no ``op`` key)                — interpreted as ``upsert``
+                                             with the object as the
+                                             activity itself.
 
-Implementation deliberately avoids ``watchdog`` to keep the dep list
-slim — a 250 ms tail-poll is plenty for human-rate event streams.
+Default path is ``~/.windowsisland/activities.jsonl``. User actions
+(answer/decline a call, pause a timer, ...) are written to a sibling
+``actions.jsonl`` so producers can react.
 """
 
 from __future__ import annotations
@@ -21,24 +24,25 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..events import IslandEvent
+from ..activity import Activity
 from .base import EventProvider
 
 log = logging.getLogger(__name__)
 
 
 class FileWatcherProvider(EventProvider):
+    name = "file_watcher"
+
     def __init__(self, path: str | os.PathLike[str] | None = None,
                  poll_ms: int = 250) -> None:
         super().__init__()
-        self._path = Path(path) if path else (Path.home() / ".claude" / "island_events.jsonl")
-        self._actions_path = self._path.with_name("island_actions.jsonl")
+        self._path = (Path(path) if path
+                      else Path.home() / ".windowsisland" / "activities.jsonl")
+        self._actions_path = self._path.with_name("actions.jsonl")
         self._poll = max(0.05, poll_ms / 1000.0)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._pos = 0  # byte offset
-        # Hash of the file's first chunk — when this changes we know the
-        # file was rotated/rewritten even if the new size happens to match.
+        self._pos = 0
         self._head_sig: bytes | None = None
 
     # ------------------------------------------------------------------ lifecycle
@@ -48,7 +52,6 @@ class FileWatcherProvider(EventProvider):
         self._started = True
         self._stop.clear()
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        # Start at end-of-file so we don't replay history on launch.
         if self._path.exists():
             self._pos = self._path.stat().st_size
             self._head_sig = self._compute_head_sig()
@@ -63,12 +66,13 @@ class FileWatcherProvider(EventProvider):
             self._thread.join(timeout=1.0)
             self._thread = None
 
-    # ------------------------------------------------------------------ submit
-    def submit_user_action(self, event_id: str, action: str) -> None:
+    # ------------------------------------------------------------------ user actions
+    def submit_user_action(self, activity_id: str, action: str, **kwargs) -> None:
         record: dict[str, Any] = {
-            "event_id": event_id,
+            "activity_id": activity_id,
             "action": action,
             "timestamp": time.time(),
+            **kwargs,
         }
         try:
             self._actions_path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +113,6 @@ class FileWatcherProvider(EventProvider):
             self._pos = f.tell()
 
     def _compute_head_sig(self) -> bytes:
-        """Read up to the first 256 bytes of the file as a rotation fingerprint."""
         try:
             with self._path.open("rb") as f:
                 return f.read(256)
@@ -124,9 +127,18 @@ class FileWatcherProvider(EventProvider):
             return
         if not isinstance(data, dict):
             return
-        try:
-            event = IslandEvent.from_dict(data)
-        except Exception:
-            log.exception("could not build event from %r", data)
+        op = data.get("op", "upsert")
+        if op == "remove":
+            aid = str(data.get("activity_id") or "")
+            if aid:
+                self._emit_remove(aid)
             return
-        self._emit(event)
+        body = data.get("activity") if "activity" in data else data
+        if not isinstance(body, dict):
+            return
+        try:
+            activity = Activity.from_dict(body)
+        except Exception:
+            log.exception("could not build activity from %r", body)
+            return
+        self._emit_upsert(activity)

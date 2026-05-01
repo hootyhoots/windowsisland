@@ -1,7 +1,9 @@
-"""Stdin provider — useful when launched from a Claude Code hook script
-that pipes JSONL events.
+"""Stdin provider — accepts JSONL activity ops piped in from a parent process.
 
-Each line of stdin is parsed into an :class:`IslandEvent` and emitted.
+Each line follows the same schema as :class:`FileWatcherProvider`:
+
+  ``{"op": "upsert", "activity": {...}}``
+  ``{"op": "remove", "activity_id": "..."}``
 """
 
 from __future__ import annotations
@@ -11,13 +13,15 @@ import logging
 import sys
 import threading
 
-from ..events import IslandEvent
+from ..activity import Activity
 from .base import EventProvider
 
 log = logging.getLogger(__name__)
 
 
 class StdinProvider(EventProvider):
+    name = "stdin"
+
     def __init__(self, stream=None) -> None:
         super().__init__()
         self._stream = stream or sys.stdin
@@ -33,8 +37,6 @@ class StdinProvider(EventProvider):
 
     def stop(self) -> None:
         self._started = False
-        # Can't really interrupt a blocking read on stdin without closing it;
-        # daemon thread dies with the process.
 
     def _run(self) -> None:
         try:
@@ -51,9 +53,18 @@ class StdinProvider(EventProvider):
                     continue
                 if not isinstance(data, dict):
                     continue
+                op = data.get("op", "upsert")
+                if op == "remove":
+                    aid = str(data.get("activity_id") or "")
+                    if aid:
+                        self._emit_remove(aid)
+                    continue
+                body = data.get("activity") if "activity" in data else data
+                if not isinstance(body, dict):
+                    continue
                 try:
-                    self._emit(IslandEvent.from_dict(data))
+                    self._emit_upsert(Activity.from_dict(body))
                 except Exception:
-                    log.exception("stdin event build failed")
+                    log.exception("could not build activity from %r", body)
         except Exception:
             log.exception("stdin provider terminated")

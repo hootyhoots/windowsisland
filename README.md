@@ -1,188 +1,198 @@
 # Windows Island
 
-A Dynamic-Island-style overlay for Windows 11, designed as a companion UI for
-[Claude Code](https://claude.com/claude-code). It floats a small pill-shaped
-capsule centred at the top of your primary monitor and morphs into richer
-cards for things like task progress, approval requests, and errors.
+A polished Windows 11 desktop app that recreates the iPhone Dynamic Island
+experience: a compact pill at the top of the screen that morphs, expands,
+and switches between **two simultaneous live activities** — music, timers,
+transfers, recordings, calls, navigation, battery alerts, and any custom
+activity a producer wants to push.
 
-It is intentionally unobtrusive when idle and richly animated when something
-is happening — you should be able to keep it on screen all day.
+It is a **general-purpose live-activity overlay**, not a notification
+center pasted to the top of the screen. Everything is driven by a
+provider system with a strict activity model, an explicit two-slot
+display, and proper morph animations between every state.
 
-## What it does
+## Features
 
-- Sits at the top of the screen as a small translucent capsule.
-- Expands smoothly into different cards for each Claude Code state:
-  - listening / connected
-  - running task
-  - approval needed (Approve / Deny inline)
-  - task complete
-  - error / warning
-  - lightweight notifications
-- Pulls events from a pluggable provider — ships with a **mock provider**
-  that demos every state immediately, plus a **file-watcher** and **stdin**
-  provider for hooking real Claude Code sessions.
-- Sends user actions (approve / deny / dismiss) back to the provider so
-  Claude Code can react.
-- Lives in the system tray; survives monitor changes; respects DPI scaling.
+- **Compact ↔ expanded morph**: a real rounded pill that animates its
+  shape as activities arrive and depart.
+- **Dual activities**: a primary capsule plus a small detached orb for a
+  secondary live activity, with a click or `Ctrl+Alt+Tab` to swap focus.
+- **Per-kind renderers**: media, timer, transfer, recording, call,
+  navigation, battery, confirmation, error, and a generic fallback —
+  each with its own compact and expanded layouts.
+- **Transient alerts** (battery, charging, success-confirmation, errors)
+  pop over live activities and return automatically.
+- **Always-on-top, frameless, translucent** window with soft drop shadow,
+  acrylic blur on Windows, multi-monitor + DPI handling, optional
+  click-through when idle.
+- **Provider library**: `DemoProvider` (default — demos every state),
+  `BatteryProvider` (real, via Win32 `GetSystemPowerStatus`),
+  `TimerProvider` (internal countdowns from the tray menu),
+  `FileWatcherProvider` (tail a JSONL file from any external app),
+  `StdinProvider` (pipe JSONL events from a parent process).
+- **System tray** with show/hide, settings, quick-timer launchers,
+  pause-activities toggle.
+- **Keyboard**: `Ctrl+Alt+I` expand/collapse, `Ctrl+Alt+Tab` switch focus,
+  `Esc` collapse / dismiss.
+- **Reduced-motion mode**, configurable animation speed, accent colour.
 
-## Why PyQt6?
+## Stack: Python 3.11 + PyQt6
 
-The two natural stacks for a polished Windows overlay are **C# + WPF/WinUI 3**
-and **Python + PyQt6**. Both can deliver the look. PyQt6 was chosen because:
+Picked over WPF / WinUI 3 because:
 
-- `Qt.FramelessWindowHint` + `WA_TranslucentBackground` produces a real,
-  pixel-perfect alpha window with no native chrome.
-- `QPropertyAnimation` + `QEasingCurve.OutBack/OutCubic` covers the springy
-  morph-and-collapse animations naturally; `QParallelAnimationGroup`
-  composes geometry and opacity transitions together.
-- Qt's signal/slot system is a near-perfect fit for hook-driven event
-  sources — providers emit, the state machine consumes, the UI reacts.
-- Windows-specific niceties (acrylic blur, click-through, no taskbar entry)
-  are reachable through `ctypes` without extra dependencies.
-- Faster iteration and a much smaller diff surface than WinUI 3 for an
-  animation-heavy overlay.
+- `Qt.FramelessWindowHint` + `WA_TranslucentBackground` produces a
+  pixel-perfect alpha window with no native chrome — needed to render
+  *two pills with a transparent gap* in one window.
+- `QPropertyAnimation` + `QEasingCurve.OutBack/OutCubic` give springy
+  shape morphs out of the box; `QParallelAnimationGroup` composes
+  geometry and opacity transitions cleanly.
+- Qt's signal/slot system is the right shape for a provider/manager
+  pipeline.
+- Windows-specific niceties (acrylic blur, click-through, no-taskbar
+  tool window) reach Win32 through `ctypes` with no extra deps.
 
-C# WPF was the runner-up; the architecture here is portable to it (the state
-machine, event schema, queue, and provider abstraction would carry over
-unchanged).
+WPF was the runner-up; the whole architecture (Activity, ActivityManager,
+provider abstraction, derived state) is portable to it.
 
 ## Quick start
 
 ```powershell
-# from a clean Windows 11 prompt:
 py -3.11 -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 python run.py
 ```
 
-You should see a small capsule appear at the top centre of your primary
-monitor and start cycling through the demo states.
+The default demo provider runs immediately and walks the island through:
+a song playing → a Nearby-Share-style transfer joining as a second
+activity → transfer completes with a confirmation pop → an incoming call
+with Answer / Decline → a voice recording with live waveform → a
+navigation card joining as the secondary slot → a battery-low alert →
+a charging-connected alert → a 15-second countdown timer.
 
-To skip the on-disk config and start with defaults:
-
-```powershell
-python run.py --reset-config
-```
-
-To force a specific provider:
+Other providers:
 
 ```powershell
-python run.py --provider mock
-python run.py --provider file
-python run.py --provider stdin
+python run.py --provider file              # tail ~/.windowsisland/activities.jsonl
+python run.py --provider stdin             # JSONL on stdin
+python run.py --reset-config               # ignore on-disk settings
+python run.py -v                           # debug logging
 ```
 
 ## Architecture
 
 ```
 src/windowsisland/
-├─ app.py                # bootstrap + Controller (state ↔ UI ↔ provider glue)
-├─ events.py             # IslandEvent dataclass, EventKind, Priority
-├─ state.py              # IslandState enum + StateMachine
-├─ config.py             # Settings dataclass with JSON persistence
-├─ animations.py         # QPropertyAnimation helpers (geometry, opacity)
-├─ tray.py               # QSystemTrayIcon + menu
-├─ settings_panel.py     # QDialog for live settings editing
+├─ app.py                      # Controller: wires manager ↔ providers ↔ view
+├─ activity.py                 # Activity dataclass, ActivityKind, builders
+├─ activity_manager.py         # ActivityManager + IslandStatus (derived)
+├─ animations.py               # QPropertyAnimation helpers
+├─ config.py                   # Settings dataclass with JSON persistence
+├─ tray.py                     # QSystemTrayIcon + menu (timers, pause, quit)
+├─ settings_panel.py           # QDialog for live settings editing
 ├─ window/
-│   ├─ island_window.py  # frameless transparent always-on-top host
-│   └─ win_utils.py      # ctypes helpers: acrylic, click-through, no taskbar
+│   ├─ island_window.py        # frameless transparent always-on-top host
+│   └─ win_utils.py            # ctypes: acrylic, click-through, tool-window
 ├─ ui/
-│   ├─ theme.py          # all visual tokens (colours, sizes, accents)
-│   ├─ indicator.py      # animated status dot
-│   ├─ cards.py          # IdleCard, StatusCard, ApprovalCard, CardStack
-│   └─ island_view.py    # paints the pill, hosts the card stack
-├─ providers/
-│   ├─ base.py           # EventProvider ABC
-│   ├─ mock.py           # demos every state in a loop
-│   ├─ file_watcher.py   # tails ~/.claude/island_events.jsonl
-│   └─ stdin.py          # reads JSONL events from stdin
-└─ notifications/
-    └─ queue.py          # priority queue with dedup + sticky retention
+│   ├─ theme.py                # all visual tokens (colours, sizes, accents)
+│   ├─ island_view.py          # paints pill(s), routes activities to renderers
+│   └─ activities/             # per-kind compact + expanded renderers
+│       ├─ base.py
+│       ├─ media.py            # play/pause, progress bar, animated bars
+│       ├─ timer.py            # countdown ring + remaining time
+│       ├─ transfer.py         # progress bar + bytes-of-bytes
+│       ├─ recording.py        # animated waveform + elapsed time
+│       ├─ call.py             # avatar + answer/decline / mute/end
+│       ├─ navigation.py       # turn arrow + ETA
+│       ├─ battery.py          # battery glyph + percent + ⚡
+│       ├─ confirmation.py     # animated draw-on checkmark
+│       ├─ error.py            # ❗ badge
+│       └─ generic.py          # catch-all
+└─ providers/
+    ├─ base.py                 # EventProvider ABC
+    ├─ demo.py                 # scripted demo orchestrator
+    ├─ battery.py              # GetSystemPowerStatus / psutil fallback
+    ├─ timer.py                # internal countdown source
+    ├─ file_watcher.py         # tail JSONL file with rotation detection
+    └─ stdin.py                # JSONL on stdin
 ```
 
-### State machine
+### State model
 
-```
-HIDDEN → IDLE ↔ ACTIVE
-                  ↑↓
-                  RUNNING ──→ SUCCESS ─┐
-                       │      ERROR ───┤
-                       │               │
-                  NEEDS_APPROVAL ──────┤
-                       │               │
-                  NOTIFICATION ────────┘
-```
+`IslandStatus` is **derived** from the activity manager — there is no
+hand-managed state machine to keep in sync.
 
-`expanded`, `pinned`, `settings_open` are **orthogonal** flags carried
-alongside the primary state — toggling them never changes the card type.
+| primary | secondary | transient_alert | expanded | focus      | discrete |
+|---------|-----------|-----------------|----------|------------|---------------------------|
+| —       | —         | —               | —        | —          | `idle`                    |
+| —       | —         | yes             | —        | —          | `alert_transient`         |
+| ✓       | —         | —               | false    | —          | `single_compact`          |
+| ✓       | —         | —               | true     | —          | `single_expanded`         |
+| ✓       | ✓         | —               | false    | —          | `dual_compact`            |
+| ✓       | ✓         | —               | true     | primary    | `dual_focused_primary`    |
+| ✓       | ✓         | —               | true     | secondary  | `dual_focused_secondary`  |
 
-Approval and error events forcibly preempt other states. Sticky events
-(approval, error) remain visible until resolved by the user or by an
-incoming `APPROVAL_RESOLVED` event.
+Slot selection: pinned activities first; then highest priority; then
+most recently updated.
 
-### Event schema
-
-Each event is an `IslandEvent` dataclass:
+### Activity schema
 
 ```json
 {
-  "kind": "approval_request",
-  "title": "Run shell command?",
-  "summary": "pytest -q",
-  "tool": "Bash",
-  "session": "claude-code · myproject",
-  "priority": "HIGH",
-  "requires_action": true,
-  "event_id": "abc123",
-  "timestamp": 1714600000.0
+  "kind": "media",
+  "title": "Strawberry Swing",
+  "subtitle": "Coldplay",
+  "source": "Music",
+  "activity_id": "abc123",
+  "priority": 20,
+  "started_at": 1714600000.0,
+  "updated_at": 1714600015.5,
+  "expires_at": null,
+  "pinned": false,
+  "data": { "artist": "Coldplay", "duration_s": 255, "elapsed_s": 27, "playing": true }
 }
 ```
 
-Valid kinds: `session_start`, `session_end`, `listening`, `task_start`,
-`task_progress`, `task_complete`, `task_error`, `approval_request`,
-`approval_resolved`, `notification`, `warning`, `info`, `heartbeat`.
+Valid kinds: `media`, `timer`, `transfer`, `recording`, `call`,
+`navigation`, `battery`, `confirmation`, `error`, `alert`, `generic`.
 
-## Wiring up real Claude Code
+`confirmation`, `error`, and `alert` are **transient** — they overlay
+live activities briefly and clear themselves on `expires_at`.
 
-Two paths are supported today:
+### Providers
 
-### 1. File-watcher provider
+A provider implements `EventProvider`:
 
-Set `provider = "file"` in `settings.json` (or pass `--provider file`). The
-app tails `~/.claude/island_events.jsonl`. Have a Claude Code hook script
-append one JSON object per line to that file. User actions (approve / deny)
-are written to `~/.claude/island_actions.jsonl` for the hook to pick up.
-
-Minimal hook (PowerShell):
-
-```powershell
-$evt = @{
-  kind = "approval_request"
-  title = "Run shell command?"
-  summary = "pytest -q"
-  tool = "Bash"
-  priority = "HIGH"
-  requires_action = $true
-  event_id = [guid]::NewGuid().ToString()
-} | ConvertTo-Json -Compress
-Add-Content -Path "$env:USERPROFILE\.claude\island_events.jsonl" -Value $evt
+```python
+class EventProvider:
+    name: str
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def submit_user_action(self, activity_id: str, action: str, **kw): ...
+    # emits via self._emit_upsert(activity) and self._emit_remove(id)
 ```
 
-### 2. Stdin provider
+The Controller automatically registers `BatteryProvider` and
+`TimerProvider` alongside the user-selected primary provider.
 
-Run `windowsisland --provider stdin` and pipe newline-delimited JSON events
-into it. Useful when launching from a parent supervisor process.
+### File / stdin protocol
 
-A future `ClaudeCodeHookProvider` will plug directly into Claude Code's
-hook system once that interface stabilises — the abstraction is already
-in place; only `providers/hooks.py` needs to be added.
+Each line of the watched file (or stdin) is one of:
 
-## Configuration
+```json
+{"op": "upsert", "activity": {"kind": "media", "title": "..."}}
+{"op": "remove", "activity_id": "abc123"}
+```
 
-Settings live in `%APPDATA%\WindowsIsland\settings.json` on Windows
-(`~/.config/windowsisland/settings.json` elsewhere). Edit them through the
-tray's **Settings…** menu or by hand. Notable keys:
+A line without `"op"` is treated as `upsert` with the line itself as the
+activity body. User actions (answer, decline, pause, end, ...) are
+written to a sibling `actions.jsonl` so producers can react.
+
+## Settings
+
+Live in `%APPDATA%\WindowsIsland\settings.json` on Windows
+(`~/.config/windowsisland/settings.json` elsewhere). Edit through the
+tray's **Settings…** entry or by hand. Notable keys:
 
 | key | default | meaning |
 | --- | --- | --- |
@@ -190,24 +200,24 @@ tray's **Settings…** menu or by hand. Notable keys:
 | `top_offset` | `8` | px below the top edge |
 | `width_scale` | `1.0` | multiplier on idle pill width |
 | `click_through_when_idle` | `false` | mouse passes through when idle |
-| `pin_on_approval` | `true` | hold approval cards open |
+| `pin_expanded_on_alert` | `true` | hold expanded view on important alerts |
 | `notification_timeout_ms` | `4000` | how long info cards stay |
-| `success_timeout_ms` | `2500` | how long success cards stay |
 | `animation_speed` | `1.0` | <1 slower, >1 faster |
 | `reduced_motion` | `false` | shorten all animations |
 | `accent` | `"teal"` | one of `teal`, `violet`, `blue` |
-| `provider` | `"mock"` | `mock` / `file` / `stdin` |
-| `shortcut_toggle_expanded` | `Ctrl+Alt+I` | expand/collapse hotkey |
-| `shortcut_approve` / `shortcut_deny` | `Ctrl+Alt+Y` / `Ctrl+Alt+N` | |
+| `provider` | `"demo"` | `demo` / `file` / `stdin` |
+| `shortcut_toggle_expanded` | `Ctrl+Alt+I` | expand / collapse |
+| `shortcut_switch_focus` | `Ctrl+Alt+Tab` | swap primary ↔ secondary |
+| `launch_on_startup` | `false` | run on login |
 
 ## Keyboard
 
-- **Click** the island — toggle expanded view
-- **Esc** — collapse and dismiss any sticky card
-- **Enter** while approval is showing — Approve
-- **Ctrl+Alt+I** — toggle expanded
-- **Ctrl+Alt+Y / N** — Approve / Deny the current request
-- **Right-click tray icon** — full menu
+- **Click compact pill** — expand the focused activity
+- **Click secondary orb** — swap focus + expand
+- **`Ctrl+Alt+I`** — toggle expanded
+- **`Ctrl+Alt+Tab`** — switch focus between primary and secondary
+- **`Esc`** — collapse expanded view; if collapsed, dismiss any pinned activity
+- **Right-click tray icon** — full menu (timers, settings, pause, quit)
 
 ## Tests
 
@@ -216,10 +226,10 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Tests cover state transitions, event serialisation, the priority queue
-(dedup, sticky retention, capacity eviction), config persistence, and the
-file-watcher's parsing logic. UI is exercised manually — Qt's automation
-tools are heavyweight for this much animation.
+28 unit tests covering the activity model, the ActivityManager (slot
+selection, priority, dedup, focus fallback, expiration), config
+persistence, and the file-watcher (parsing, rotation detection, action
+round-trip).
 
 ## Packaging into a Windows .exe
 
@@ -230,33 +240,49 @@ pyinstaller --noconsole --name WindowsIsland --windowed ^
             run.py
 ```
 
-The output ends up in `dist\WindowsIsland\WindowsIsland.exe`. To package
-into a single file add `--onefile`. (`--noconsole`/`--windowed` is what
-keeps the console window from flashing on launch.)
+Output ends up in `dist\WindowsIsland\WindowsIsland.exe`. Add
+`--onefile` for a single-file build.
+
+## Limitations
+
+- Acrylic blur / click-through / tool-window are Win32-only; on Linux
+  the app degrades gracefully to a plain translucent pill so dev
+  iteration works.
+- Real Windows media-session integration (`Windows.Media.Control`) is
+  not yet wired up — the media activities you see are driven by the
+  demo provider. The `MediaProvider` slot is reserved.
+- Real Bluetooth / accessory connect events are not yet wired up.
+- The tray icon is generated procedurally; replace with a real icon
+  for a shipped build.
 
 ## Roadmap
 
-- [ ] First-class **ClaudeCodeHookProvider** that talks to Claude Code's
-      official hook channel directly (no file shuttle).
-- [ ] Multi-session pills (one capsule per concurrent Claude Code session).
-- [ ] Event history panel (chronological list, click to re-open a card).
-- [ ] Drag-to-reposition with snap-back to top centre.
-- [ ] Sound design (very subtle — only on approval and error, opt-in).
-- [ ] WinUI 3 port for native acrylic.
+- **Real Windows MediaSession provider** via WinRT
+  `GlobalSystemMediaTransportControlsSessionManager`.
+- **Bluetooth / audio device** events via `Windows.Devices.Bluetooth`.
+- **Screen recording / mic-in-use** indicators using
+  `MMDevice` / process-audio APIs.
+- **Plugin API** that lets third-party apps register a provider DLL or
+  speak the JSONL protocol over a named pipe.
+- **History panel** of recent activities (chronological, click-to-replay).
+- **Drag-to-reposition** with snap-back to top centre.
+- **WinUI 3 port** for native mica.
 
-## Self-review notes
+## Self-review
 
-- Window: frameless, translucent, no taskbar entry, click-through when
-  idle (configurable).
-- Pill: real rounded shape (not a clipped rectangle), inner highlight,
-  drop shadow, accent ring on approval — visible without being garish.
-- Animations: spring on grow, ease on collapse, fade on card swap.
+- Window is real frameless / translucent / always-on-top with no taskbar
+  entry; click-through configurable when idle.
+- Dual-activity layout uses one transparent host window with two
+  separately painted pills and a transparent gap — clicks are routed to
+  the right slot via hit-testing.
+- Animations: spring on grow, ease on collapse, fade on content swap.
   All durations route through `Settings.scaled_ms` so reduced-motion and
   speed preferences are honoured globally.
-- Approval flow: card grows, urgency colour, pin-on-approval keeps it
-  open, Enter approves, Esc dismisses, action result is round-tripped to
-  the provider.
-- Architecture: state machine and event schema are pure logic, fully
-  unit-tested; UI never touches providers directly.
-- Mock mode runs immediately after install; replacing the provider takes
-  one settings flip, no UI changes required.
+- Activities are typed dataclasses; the manager and slot-selection rules
+  are pure logic and unit-tested.
+- Per-kind renderers are isolated — adding a new kind means adding one
+  file plus one entry in `ui/activities/__init__.py`.
+- File-watcher detects rotation by hashing the first 256 bytes;
+  same-length rewrites are handled correctly.
+- The demo provider exercises every state and runs in a loop so the
+  whole UX is visible after `pip install`.

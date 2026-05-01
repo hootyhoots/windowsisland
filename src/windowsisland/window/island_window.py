@@ -1,33 +1,31 @@
-"""The host window that floats the island at the top of the screen.
+"""Frameless transparent always-on-top host for the island.
 
-Properties:
-  * Frameless, translucent, always-on-top, no taskbar entry.
-  * Animates its own geometry whenever the island view's desired size
-    changes — this is what produces the smooth "morph" feel.
-  * Knows how to centre itself on a chosen monitor and survive monitor
-    or DPI changes.
+Owns:
+  * the IslandView,
+  * geometry animations (springy on grow, ease on collapse),
+  * placement on the configured monitor,
+  * Windows-specific chrome (acrylic, click-through, no taskbar entry).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from typing import Optional
 
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
-    QPoint,
     QPropertyAnimation,
     QRect,
     QSize,
     Qt,
 )
-from PyQt6.QtGui import QGuiApplication, QScreen
-from PyQt6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
+from PyQt6.QtGui import QColor, QGuiApplication, QScreen
+from PyQt6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
+from ..activity_manager import IslandStatus
 from ..animations import make_geom
 from ..config import Settings
-from ..state import IslandState, IslandStatus
 from ..ui.island_view import IslandView
 from ..ui.theme import Theme
 from . import win_utils
@@ -42,14 +40,12 @@ SHADOW_PAD = 24
 class IslandWindow(QWidget):
 
     def __init__(self, theme: Theme, settings: Settings,
-                 parent: QWidget | None = None) -> None:
+                 parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._theme = theme
         self._settings = settings
         self._geom_anim: QPropertyAnimation | None = None
         self._click_through_active = False
-        self._user_dragging = False
-        self._drag_offset = QPoint()
 
         self.setObjectName("IslandWindow")
         flags = (
@@ -59,8 +55,6 @@ class IslandWindow(QWidget):
             | Qt.WindowType.NoDropShadowWindowHint
             | Qt.WindowType.BypassWindowManagerHint
         )
-        # BypassWindowManagerHint helps on Linux dev machines (no WM
-        # decorations); harmless on Windows.
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
@@ -69,13 +63,10 @@ class IslandWindow(QWidget):
 
         self._view = IslandView(theme, parent=self)
 
-        # Soft drop shadow on the host widget. The shadow is painted by
-        # Qt around our pill (which we paint ourselves) — looks elevated
-        # without ever showing window chrome.
+        # Soft drop shadow gives a sense of elevation without painting one.
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(34)
         shadow.setOffset(0, 6)
-        from PyQt6.QtGui import QColor
         shadow.setColor(QColor(0, 0, 0, 170))
         self._view.setGraphicsEffect(shadow)
 
@@ -93,15 +84,19 @@ class IslandWindow(QWidget):
     def view(self) -> IslandView:
         return self._view
 
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
+
+    def set_settings(self, settings: Settings) -> None:
+        self._settings = settings
+
     def show_initial(self) -> None:
-        """First show — sized for idle, centred at the top of the monitor."""
-        idle = IslandStatus(primary=IslandState.IDLE)
-        size = self._view.desired_size(idle)
+        idle = IslandStatus()
+        size = self._view.desired_size(idle, self._theme)
         self.resize(size.width() + SHADOW_PAD * 2,
                     size.height() + SHADOW_PAD * 2)
         self.recenter(animate=False)
         self.show()
-        # Apply Windows chrome after the HWND exists.
         try:
             hwnd = int(self.winId())
             win_utils.apply_windows_chrome(hwnd, click_through=False, acrylic=True)
@@ -109,14 +104,14 @@ class IslandWindow(QWidget):
             log.exception("apply_windows_chrome failed")
 
     def apply_status(self, status: IslandStatus) -> None:
-        """Animate to the geometry desired by the current status."""
-        size = self._view.desired_size(status)
+        size = self._view.desired_size(status, self._theme)
         target = self._target_rect_for(size)
-        self._animate_to(target, status=status)
+        self._animate_to(target, growing=self._is_growing(target))
         # Click-through only when truly idle and configured.
         want_ct = (
             self._settings.click_through_when_idle
-            and status.primary == IslandState.IDLE
+            and status.primary is None
+            and status.transient_alert is None
             and not status.expanded
             and not status.pinned
         )
@@ -128,15 +123,13 @@ class IslandWindow(QWidget):
         )
 
     def recenter(self, *, animate: bool = True) -> None:
-        """Move the window so the island is centred at the top of its monitor."""
         screen = self._target_screen()
         if screen is None:
             return
         avail = screen.availableGeometry()
         size = self.size()
         x = avail.x() + (avail.width() - size.width()) // 2
-        y = avail.y() + self._settings.top_offset - SHADOW_PAD + SHADOW_PAD
-        # ^ the +/- SHADOW_PAD cancel — kept for clarity; net is avail.y + offset.
+        y = avail.y() + self._settings.top_offset
         target = QRect(x, y, size.width(), size.height())
         if animate:
             self._animate_geometry(target)
@@ -164,10 +157,11 @@ class IslandWindow(QWidget):
         y = avail.y() + self._settings.top_offset
         return QRect(x, y, w, h)
 
-    def _animate_to(self, target: QRect, *, status: IslandStatus) -> None:
-        # Pick easing/duration based on whether we're growing or shrinking.
+    def _is_growing(self, target: QRect) -> bool:
         cur = self.geometry()
-        growing = target.width() > cur.width() or target.height() > cur.height()
+        return target.width() > cur.width() or target.height() > cur.height()
+
+    def _animate_to(self, target: QRect, *, growing: bool) -> None:
         ms = (self._theme.expand_ms if growing else self._theme.collapse_ms)
         ms = self._settings.scaled_ms(ms)
         curve = (QEasingCurve.Type.OutBack if growing
@@ -178,8 +172,6 @@ class IslandWindow(QWidget):
     def _animate_geometry(self, target: QRect, *, duration_ms: int = 280,
                           curve=QEasingCurve.Type.OutCubic,
                           overshoot: float = 1.0) -> None:
-        # Stop only if the previous animation's C++ peer is still alive —
-        # DeletionPolicy.DeleteWhenStopped can have already collected it.
         prev = self._geom_anim
         if prev is not None:
             try:
@@ -194,7 +186,6 @@ class IslandWindow(QWidget):
 
         def _cleanup() -> None:
             self._layout_view()
-            # Drop our reference so the next call won't poke a dead object.
             if self._geom_anim is anim:
                 self._geom_anim = None
 
@@ -203,7 +194,6 @@ class IslandWindow(QWidget):
         self._geom_anim = anim
 
     def _layout_view(self) -> None:
-        # Inset by SHADOW_PAD so the painted pill leaves room for the drop shadow.
         rect = self.rect().adjusted(SHADOW_PAD, SHADOW_PAD,
                                     -SHADOW_PAD, -SHADOW_PAD)
         self._view.setGeometry(rect)
@@ -223,16 +213,7 @@ class IslandWindow(QWidget):
         except Exception:
             log.exception("set_click_through failed")
 
-    # ------------------------------------------------------------------ drag to reposition
-    def mousePressEvent(self, event):  # noqa: N802
-        if event.button() == Qt.MouseButton.RightButton:
-            # Right-click context handled by the app-level tray menu.
-            event.ignore()
-            return
-        super().mousePressEvent(event)
-
     def changeEvent(self, event):  # noqa: N802
         if event.type() == QEvent.Type.WindowStateChange:
-            # If something tries to minimise us, undo it — this is an overlay.
             self.setWindowState(Qt.WindowState.WindowNoState)
         super().changeEvent(event)

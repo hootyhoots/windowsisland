@@ -1,9 +1,4 @@
-"""A small settings dialog backed by :class:`Settings`.
-
-Kept deliberately compact — most users will never open this, but it's
-better than forcing them to edit JSON. Anything not exposed here is
-still reachable via the on-disk config file.
-"""
+"""Compact Qt dialog for editing :class:`Settings`."""
 
 from __future__ import annotations
 
@@ -37,57 +32,37 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
 
-        # Monitor
         self.monitor = QComboBox()
         for i, screen in enumerate(QGuiApplication.screens()):
             geo = screen.geometry()
-            self.monitor.addItem(
-                f"{i}: {screen.name()} — {geo.width()}×{geo.height()}", i,
-            )
+            self.monitor.addItem(f"{i}: {screen.name()} — {geo.width()}×{geo.height()}", i)
         self.monitor.setCurrentIndex(min(settings.monitor_index, max(0, self.monitor.count() - 1)))
         form.addRow("Monitor", self.monitor)
 
-        self.top_offset = QSpinBox()
-        self.top_offset.setRange(0, 200)
+        self.top_offset = QSpinBox(); self.top_offset.setRange(0, 200)
         self.top_offset.setValue(settings.top_offset)
         form.addRow("Top offset (px)", self.top_offset)
 
-        self.width_scale = QDoubleSpinBox()
-        self.width_scale.setRange(0.5, 2.0)
-        self.width_scale.setSingleStep(0.05)
-        self.width_scale.setValue(settings.width_scale)
+        self.width_scale = QDoubleSpinBox(); self.width_scale.setRange(0.5, 2.0)
+        self.width_scale.setSingleStep(0.05); self.width_scale.setValue(settings.width_scale)
         form.addRow("Width scale", self.width_scale)
-
-        self.compact = QCheckBox("Compact mode")
-        self.compact.setChecked(settings.compact_mode)
-        form.addRow("", self.compact)
 
         self.click_through = QCheckBox("Click through when idle")
         self.click_through.setChecked(settings.click_through_when_idle)
         form.addRow("", self.click_through)
 
-        self.pin_approval = QCheckBox("Pin on approval requests")
-        self.pin_approval.setChecked(settings.pin_on_approval)
-        form.addRow("", self.pin_approval)
+        self.pin_alert = QCheckBox("Pin expanded on important alerts")
+        self.pin_alert.setChecked(settings.pin_expanded_on_alert)
+        form.addRow("", self.pin_alert)
 
-        self.notif_timeout = QSpinBox()
-        self.notif_timeout.setRange(500, 30000)
+        self.notif_timeout = QSpinBox(); self.notif_timeout.setRange(500, 30000)
         self.notif_timeout.setSingleStep(500)
         self.notif_timeout.setValue(settings.notification_timeout_ms)
-        form.addRow("Notification timeout (ms)", self.notif_timeout)
+        form.addRow("Alert timeout (ms)", self.notif_timeout)
 
-        self.success_timeout = QSpinBox()
-        self.success_timeout.setRange(500, 30000)
-        self.success_timeout.setSingleStep(500)
-        self.success_timeout.setValue(settings.success_timeout_ms)
-        form.addRow("Success timeout (ms)", self.success_timeout)
-
-        self.anim_speed = QDoubleSpinBox()
-        self.anim_speed.setRange(0.25, 3.0)
-        self.anim_speed.setSingleStep(0.05)
-        self.anim_speed.setValue(settings.animation_speed)
+        self.anim_speed = QDoubleSpinBox(); self.anim_speed.setRange(0.25, 3.0)
+        self.anim_speed.setSingleStep(0.05); self.anim_speed.setValue(settings.animation_speed)
         form.addRow("Animation speed", self.anim_speed)
 
         self.reduced_motion = QCheckBox("Reduced motion")
@@ -107,12 +82,12 @@ class SettingsDialog(QDialog):
         form.addRow("Accent", self.accent)
 
         self.provider = QComboBox()
-        for name in ("mock", "file", "stdin"):
+        for name in ("demo", "file", "stdin"):
             self.provider.addItem(name)
         idx = self.provider.findText(settings.provider)
         if idx >= 0:
             self.provider.setCurrentIndex(idx)
-        form.addRow("Event provider", self.provider)
+        form.addRow("Primary provider", self.provider)
 
         self.startup = QCheckBox("Launch on system startup")
         self.startup.setChecked(settings.launch_on_startup)
@@ -132,11 +107,9 @@ class SettingsDialog(QDialog):
         s.monitor_index = int(self.monitor.currentData() or 0)
         s.top_offset = self.top_offset.value()
         s.width_scale = self.width_scale.value()
-        s.compact_mode = self.compact.isChecked()
         s.click_through_when_idle = self.click_through.isChecked()
-        s.pin_on_approval = self.pin_approval.isChecked()
+        s.pin_expanded_on_alert = self.pin_alert.isChecked()
         s.notification_timeout_ms = self.notif_timeout.value()
-        s.success_timeout_ms = self.success_timeout.value()
         s.animation_speed = self.anim_speed.value()
         s.reduced_motion = self.reduced_motion.isChecked()
         s.sound_enabled = self.sound.isChecked()

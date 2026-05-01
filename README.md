@@ -233,15 +233,47 @@ round-trip).
 
 ## Packaging into a Windows .exe
 
+A PyInstaller spec and a one-shot PowerShell build script live in
+`packaging/`. From a clean Windows 11 prompt:
+
 ```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\activate
 pip install -r requirements-dev.txt
-pyinstaller --noconsole --name WindowsIsland --windowed ^
-            --collect-all PyQt6 ^
-            run.py
+.\packaging\build.ps1
 ```
 
-Output ends up in `dist\WindowsIsland\WindowsIsland.exe`. Add
-`--onefile` for a single-file build.
+Output:
+
+```
+dist\WindowsIsland\WindowsIsland.exe        # folder build (faster startup)
+```
+
+For a single-file `.exe` (slower first launch, but trivial to share):
+
+```powershell
+.\packaging\build.ps1 -OneFile
+# → dist\WindowsIsland.exe
+```
+
+`-Clean` also wipes `build\` and `dist\` first.
+
+A `build.cmd` wrapper is provided for users who'd rather double-click:
+
+```cmd
+packaging\build.cmd
+packaging\build.cmd --onefile
+```
+
+To replace the procedural tray icon with a real one, run
+`python packaging/make_icon.py` once — it generates
+`assets/windowsisland.ico` from the same glyph the tray uses, and the
+spec automatically picks it up on the next build.
+
+**Note:** PyInstaller produces a binary for the host OS. The `.exe`
+must be built on Windows (or via Wine + a Windows Python). On Linux /
+macOS the same spec produces an equivalent native binary, useful for
+validating the dependency closure but not for distribution.
 
 ## Limitations
 

@@ -7,7 +7,9 @@ venv/
 build/
 dist/
 *.egg-info/
+assets/windowsisland.ico
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 *.spec
+!packaging/windowsisland.spec

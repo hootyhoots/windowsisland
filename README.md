@@ -18,12 +18,19 @@ command.
 
 ### 1. Easiest — installer (no Python needed)
 
-Download `WindowsIsland-Setup.exe` from the releases page, double-click
-it, and you're done. Optional auto-start and Start Menu shortcut on the
-final installer page. To remove: Settings → Apps, or the Start Menu
-**Uninstall** shortcut.
+Grab the latest [GitHub release](../../releases/latest) and download
+**`WindowsIsland-…-Setup.exe`**. Double-click. Optional auto-start and
+Start Menu shortcut on the final installer page. Uninstall through
+**Settings → Apps**, or the Start Menu **Uninstall** shortcut.
 
-To build the installer yourself, see *Packaging* below.
+There's also a portable single-file build (`…-portable.exe`) and a zip
+of the folder distribution if you'd rather not run an installer.
+
+> Releases are published automatically by the
+> [`Release` GitHub Actions workflow](.github/workflows/release.yml) when a
+> `v*` tag is pushed (or you can run the workflow manually from the
+> Actions tab). If the releases page is empty, no tag has been pushed yet —
+> see *Packaging* below to build locally.
 
 ### 2. One command (Python on PATH)
 

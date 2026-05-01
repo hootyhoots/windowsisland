@@ -1,0 +1,112 @@
+name: Release
+
+# Triggers:
+#   * Push a tag like v0.1.0 → builds and publishes a release with that tag.
+#   * Manual dispatch from the Actions tab → builds and publishes a release
+#     under v<inputs.version>.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write   # needed to create the GitHub release
+
+jobs:
+  build-windows:
+    name: Build & publish Windows artifacts
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $v = '${{ inputs.version }}'
+          } else {
+            $v = $env:GITHUB_REF_NAME -replace '^v',''
+          }
+          echo "version=$v" | Out-File -Append $env:GITHUB_OUTPUT
+          echo "tag=v$v" | Out-File -Append $env:GITHUB_OUTPUT
+          Write-Host "Version: $v"
+
+      - name: Generate icon
+        run: python packaging/make_icon.py
+
+      - name: Build folder distribution
+        run: pyinstaller --noconfirm packaging/windowsisland.spec
+
+      - name: Zip folder distribution
+        shell: pwsh
+        run: |
+          $name = "WindowsIsland-${{ steps.ver.outputs.version }}-windows-x64.zip"
+          Compress-Archive -Path dist\WindowsIsland\* -DestinationPath $name
+          Write-Host "Wrote $name"
+
+      - name: Build single-file .exe
+        # Uses a separate work directory so the folder build above isn't clobbered.
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --name WindowsIsland --windowed `
+            --collect-all PyQt6 --paths src --distpath dist-onefile run.py
+          Copy-Item dist-onefile\WindowsIsland.exe "WindowsIsland-${{ steps.ver.outputs.version }}-portable.exe"
+
+      - name: Install NSIS
+        # Pre-installed on windows-latest runners; install via choco as a safety net.
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install -y nsis --no-progress
+            "$env:ProgramFiles (x86)\NSIS" | Out-File -Append $env:GITHUB_PATH
+          } else {
+            Write-Host "NSIS already installed"
+          }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          makensis -V2 packaging/installer.nsi
+          Copy-Item WindowsIsland-Setup.exe "WindowsIsland-${{ steps.ver.outputs.version }}-Setup.exe"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: |
+            WindowsIsland-${{ steps.ver.outputs.version }}-windows-x64.zip
+            WindowsIsland-${{ steps.ver.outputs.version }}-portable.exe
+            WindowsIsland-${{ steps.ver.outputs.version }}-Setup.exe
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Windows Island ${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            WindowsIsland-${{ steps.ver.outputs.version }}-windows-x64.zip
+            WindowsIsland-${{ steps.ver.outputs.version }}-portable.exe
+            WindowsIsland-${{ steps.ver.outputs.version }}-Setup.exe

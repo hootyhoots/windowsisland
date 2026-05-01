@@ -22,6 +22,8 @@ from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication
 
+from . import autostart
+from .activity import alert
 from .activity_manager import ActivityManager, IslandStatus
 from .config import Settings
 from .providers import build_provider
@@ -107,6 +109,11 @@ class Controller(QObject):
                 log.exception("provider start failed: %s", prov.name)
         # Force an initial layout so the IslandView has a primary widget.
         self._window.apply_status(self._manager.status)
+        # Keep the autostart registry entry in sync with user preference.
+        try:
+            autostart.set_enabled(self._settings.launch_on_startup)
+        except Exception:
+            log.exception("autostart sync failed")
 
     def quit(self) -> None:
         self._quit()
@@ -213,6 +220,11 @@ class Controller(QObject):
         self._window.set_settings(settings)
         self._window.recenter()
         self._window.apply_status(self._manager.status)
+        # Reflect the launch-on-startup preference into the registry.
+        try:
+            autostart.set_enabled(settings.launch_on_startup)
+        except Exception:
+            log.exception("autostart sync failed")
 
     # ------------------------------------------------------------------ shortcuts
     def _install_shortcuts(self) -> None:
@@ -254,8 +266,20 @@ def run(argv: list[str] | None = None) -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
 
+    # Detect first launch *before* loading — Settings.load happily returns
+    # defaults if the file is missing.
+    from .config import default_config_dir
+    settings_path = (args.config or (default_config_dir() / "settings.json"))
+    is_first_run = not settings_path.exists()
+
     settings = (Settings() if args.reset_config
                 else Settings.load(args.config))
+    if is_first_run:
+        # Persist defaults so subsequent launches don't re-trigger first-run UX.
+        try:
+            settings.save(args.config)
+        except OSError:
+            pass
 
     qt_app = QApplication.instance() or QApplication(sys.argv)
     qt_app.setQuitOnLastWindowClosed(False)
@@ -264,6 +288,14 @@ def run(argv: list[str] | None = None) -> int:
 
     controller = Controller(qt_app, settings, provider_override=args.provider)
     controller.start()
+
+    if is_first_run:
+        # Welcome alert: a brief, friendly transient that fades on its own.
+        QTimer.singleShot(800, lambda: controller._manager.push_alert(alert(
+            message="Welcome — click the island to expand",
+            source="Windows Island",
+            duration_s=5.0,
+        )))
 
     signal.signal(signal.SIGINT, lambda *_: controller.quit())
     keep_alive = QTimer()

@@ -11,6 +11,60 @@ center pasted to the top of the screen. Everything is driven by a
 provider system with a strict activity model, an explicit two-slot
 display, and proper morph animations between every state.
 
+## Install
+
+Pick the path that matches you. None of them require more than one
+command.
+
+### 1. Easiest — installer (no Python needed)
+
+Download `WindowsIsland-Setup.exe` from the releases page, double-click
+it, and you're done. Optional auto-start and Start Menu shortcut on the
+final installer page. To remove: Settings → Apps, or the Start Menu
+**Uninstall** shortcut.
+
+To build the installer yourself, see *Packaging* below.
+
+### 2. One command (Python on PATH)
+
+From a clean Windows 11 prompt, after `git clone`:
+
+```powershell
+.\bootstrap.ps1
+```
+
+That one command creates a private virtual environment in `.venv\`,
+installs dependencies (only the first time), and launches the app. Run
+it again later and it just launches — no reinstall unless dependencies
+have changed.
+
+There's also a double-clickable `bootstrap.cmd`, plus
+`bootstrap.sh` for macOS / Linux dev users.
+
+Useful flags:
+
+```powershell
+.\bootstrap.ps1 -Reset    # rebuild the venv from scratch
+.\bootstrap.ps1 -Dev      # also install dev tools (pytest, pyinstaller)
+.\bootstrap.ps1 -NoRun    # set up only; don't launch
+```
+
+### 3. Make targets (Linux / macOS / Git Bash)
+
+```bash
+make run        # set up venv + launch
+make test       # run the unit tests
+make exe        # build dist/WindowsIsland/ via PyInstaller (host OS)
+make installer  # build the Windows installer (requires NSIS)
+```
+
+### 4. As a regular Python package
+
+```bash
+pip install .
+windowsisland
+```
+
 ## Features
 
 - **Compact ↔ expanded morph**: a real rounded pill that animates its
@@ -54,16 +108,9 @@ Picked over WPF / WinUI 3 because:
 WPF was the runner-up; the whole architecture (Activity, ActivityManager,
 provider abstraction, derived state) is portable to it.
 
-## Quick start
+## Demo flow
 
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\activate
-pip install -r requirements.txt
-python run.py
-```
-
-The default demo provider runs immediately and walks the island through:
+The default demo provider runs immediately on first launch and walks the island through:
 a song playing → a Nearby-Share-style transfer joining as a second
 activity → transfer completes with a confirmation pop → an incoming call
 with Answer / Decline → a voice recording with live waveform → a
@@ -231,44 +278,27 @@ selection, priority, dedup, focus fallback, expiration), config
 persistence, and the file-watcher (parsing, rotation detection, action
 round-trip).
 
-## Packaging into a Windows .exe
-
-A PyInstaller spec and a one-shot PowerShell build script live in
-`packaging/`. From a clean Windows 11 prompt:
+## Packaging
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\activate
-pip install -r requirements-dev.txt
-.\packaging\build.ps1
+.\bootstrap.ps1 -Dev -NoRun     # ensure dev deps are installed
+.\packaging\build.ps1           # → dist\WindowsIsland\WindowsIsland.exe
+.\packaging\build.ps1 -OneFile  # → dist\WindowsIsland.exe (single file)
+.\packaging\build.ps1 -Installer # → WindowsIsland-Setup.exe (NSIS required)
+.\packaging\build.ps1 -Clean    # wipe build\ and dist\ before building
 ```
 
-Output:
+The installer (`WindowsIsland-Setup.exe`):
 
-```
-dist\WindowsIsland\WindowsIsland.exe        # folder build (faster startup)
-```
+- per-user install (no UAC prompt) under `%LOCALAPPDATA%\Programs\WindowsIsland\`,
+- Start Menu shortcut + uninstaller,
+- final-page checkbox to start at login,
+- registers in **Settings → Apps** for one-click removal.
 
-For a single-file `.exe` (slower first launch, but trivial to share):
-
-```powershell
-.\packaging\build.ps1 -OneFile
-# → dist\WindowsIsland.exe
-```
-
-`-Clean` also wipes `build\` and `dist\` first.
-
-A `build.cmd` wrapper is provided for users who'd rather double-click:
-
-```cmd
-packaging\build.cmd
-packaging\build.cmd --onefile
-```
+Building it requires [NSIS 3+](https://nsis.sourceforge.io/) on PATH.
 
 To replace the procedural tray icon with a real one, run
-`python packaging/make_icon.py` once — it generates
-`assets/windowsisland.ico` from the same glyph the tray uses, and the
-spec automatically picks it up on the next build.
+`python packaging/make_icon.py` once. The spec auto-picks it up.
 
 **Note:** PyInstaller produces a binary for the host OS. The `.exe`
 must be built on Windows (or via Wine + a Windows Python). On Linux /

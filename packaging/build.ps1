@@ -17,7 +17,8 @@
 [CmdletBinding()]
 param(
     [switch]$OneFile,
-    [switch]$Clean
+    [switch]$Clean,
+    [switch]$Installer
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,4 +79,29 @@ if (Test-Path $out) {
     Write-Host "Run it directly, or zip the dist\WindowsIsland\ folder for distribution."
 } else {
     Write-Error "Build appeared to succeed but $out is missing."
+}
+
+if ($Installer) {
+    if ($OneFile) {
+        Write-Warning "Installer wraps the folder build, not the single-file .exe. Skipping."
+        return
+    }
+    $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+    if (-not $makensis) {
+        Write-Warning ""
+        Write-Warning "makensis not found on PATH — skipping installer build."
+        Write-Warning "Install NSIS from https://nsis.sourceforge.io/, then re-run with -Installer."
+        return
+    }
+    Write-Host ""
+    Write-Host "Building installer with NSIS..." -ForegroundColor Cyan
+    & makensis -V2 "$repoRoot\packaging\installer.nsi"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "makensis failed (exit $LASTEXITCODE)"
+    }
+    $setup = "$repoRoot\WindowsIsland-Setup.exe"
+    if (Test-Path $setup) {
+        $setupSize = (Get-Item $setup).Length / 1MB
+        Write-Host "Installer: $setup  ($([math]::Round($setupSize, 1)) MB)" -ForegroundColor Green
+    }
 }
